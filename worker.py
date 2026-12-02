@@ -19,10 +19,12 @@ from telethon.tl.types import (
     Channel,
     Chat,
     MessageEntityTextUrl,
+    MessageMediaWebPage,
 )
 
 from dotenv import load_dotenv
 from api_address import resolve_api_url
+from publication_translation import translate_publication
 from telegram_buttons import TelegramButtonPublisher
 
 
@@ -1442,6 +1444,18 @@ async def publish_single_message(
         preserve_caption = automation.get("preserve_caption", True)
         preserve_formatting = automation.get("preserve_formatting", True)
 
+        has_caption = bool(message.media) and not isinstance(message.media, MessageMediaWebPage)
+        includes_text = not has_caption or not preserve_media or preserve_caption
+        translated_text, translated_entities, automation = await translate_publication(
+            client,
+            processed_text if includes_text else "",
+            processed_entities if includes_text else [],
+            automation,
+            limit=1024 if has_caption and preserve_media else 4096,
+        )
+        if includes_text:
+            processed_text, processed_entities = translated_text, translated_entities
+
         sent = await try_publish_with_inline_buttons(
             message=message,
             destination=destination,
@@ -1650,6 +1664,12 @@ async def album_handler(event):
             preserve_caption = automation.get("preserve_caption", True)
             preserve_formatting = automation.get("preserve_formatting", True)
 
+            if not preserve_media or preserve_caption:
+                processed_caption, processed_entities, _ = await translate_publication(
+                    client, processed_caption, processed_entities, automation,
+                    limit=1024 if preserve_media else 4096, include_buttons=False,
+                )
+
             if not preserve_media:
                 if not processed_caption:
                     continue
@@ -1852,6 +1872,14 @@ async def edited_message_handler(event):
 
         if message.media and not preserve_caption:
             continue
+
+        processed_text, processed_entities, automation = await translate_publication(
+            client, processed_text, processed_entities, automation,
+            limit=1024 if (
+                message.media and not isinstance(message.media, MessageMediaWebPage)
+                and automation.get("preserve_media", True)
+            ) else 4096,
+        )
 
         for link in links:
             destination_message_id = int(link["destination_message_id"])

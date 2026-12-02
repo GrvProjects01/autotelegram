@@ -1,0 +1,131 @@
+"""Translate an automation's outgoing text using its existing Telegram session."""
+
+import asyncio
+from copy import copy
+import re
+
+from telethon import types
+from telethon.tl.functions.messages import TranslateTextRequest
+
+LANGUAGES = frozenset({"en", "es", "pt", "fr", "de", "it"})
+_LITERAL = re.compile(r"(?:https?://|tg://|www\.|t\.me/)\S+|(?<!\w)[@#][\w]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I)
+_PROTECTED_ENTITIES = {
+    "MessageEntityUrl", "MessageEntityEmail", "MessageEntityMention",
+    "MessageEntityMentionName", "InputMessageEntityMentionName",
+    "MessageEntityHashtag", "MessageEntityCashtag", "MessageEntityBotCommand",
+    "MessageEntityPhone", "MessageEntityBankCard", "MessageEntityCode",
+    "MessageEntityPre", "MessageEntityCustomEmoji",
+}
+
+
+def _utf16_len(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _split(text, entities):
+    # Telegram entity offsets are UTF-16 units. Split only at valid boundaries
+    # so formatting and hyperlink targets can be copied to each new span.
+    offsets = {0: 0}
+    offset = 0
+    for index, character in enumerate(text, start=1):
+        offset += 2 if ord(character) > 0xffff else 1
+        offsets[offset] = index
+
+    boundaries = {0, offset}
+    protected = []
+    for entity in entities:
+        start, end = entity.offset, entity.offset + entity.length
+        if start not in offsets or end not in offsets or start >= end:
+            raise ValueError("Invalid Telegram entity span")
+        boundaries.update((start, end))
+        if type(entity).__name__ in _PROTECTED_ENTITIES:
+            protected.append((start, end))
+
+    for match in _LITERAL.finditer(text):
+        start = _utf16_len(text[:match.start()])
+        end = start + _utf16_len(match.group())
+        boundaries.update((start, end))
+        protected.append((start, end))
+
+    edges = sorted(boundaries)
+    return [
+        (start, end, text[offsets[start]:offsets[end]],
+         any(left <= start and end <= right for left, right in protected))
+        for start, end in zip(edges, edges[1:])
+    ]
+
+
+async def translate_publication(client, text, entities, automation, *, limit=4096, include_buttons=True):
+    """Return transformed values or the original publication on provider failure."""
+    language = automation.get("translation_language")
+    if language not in LANGUAGES:
+        return text, entities, automation
+
+    try:
+        segments = _split(text, entities)
+        buttons = (
+            automation.get("buttons") or []
+            if include_buttons and automation.get("buttons_enabled") is not False
+            else []
+        )
+        sources = {}
+        for _, _, value, protected in segments:
+            if not protected and any(ch.isalpha() for ch in value):
+                sources[value.strip()] = None
+        for button in buttons:
+            if isinstance(button, dict) and button.get("enabled", True):
+                label = str(button.get("text") or button.get("label") or "").strip()
+                if label and any(ch.isalpha() for ch in label) and not _LITERAL.search(label):
+                    sources[label] = None
+        if not sources:
+            return text, entities, automation
+
+        request = TranslateTextRequest(
+            to_lang=language,
+            text=[types.TextWithEntities(text=value, entities=[]) for value in sources],
+        )
+        response = await asyncio.wait_for(client(request), timeout=8)
+        if len(response.result) != len(sources):
+            raise ValueError("Incomplete translation")
+        for source, translated in zip(sources, response.result):
+            value = translated.text.strip()
+            if not value:
+                raise ValueError("Empty translation")
+            sources[source] = value
+
+        output = []
+        offsets = {0: 0}
+        new_offset = 0
+        for _, end, value, protected in segments:
+            if not protected and value.strip() in sources:
+                left = len(value) - len(value.lstrip())
+                right = len(value.rstrip())
+                value = value[:left] + sources[value.strip()] + value[right:]
+            output.append(value)
+            new_offset += _utf16_len(value)
+            offsets[end] = new_offset
+        translated_text = "".join(output)
+        if len(translated_text) > limit:
+            raise ValueError("Translated text exceeds Telegram limit")
+
+        translated_entities = []
+        for entity in entities:
+            updated = copy(entity)
+            updated.offset = offsets[entity.offset]
+            updated.length = offsets[entity.offset + entity.length] - updated.offset
+            translated_entities.append(updated)
+
+        def translate_button(button):
+            if not isinstance(button, dict) or not button.get("enabled", True):
+                return button
+            label = str(button.get("text") or button.get("label") or "").strip()
+            if label not in sources or _LITERAL.search(label):
+                return button
+            return {**button, "text": sources[label]}
+
+        if buttons:
+            automation = {**automation, "buttons": [translate_button(button) for button in buttons]}
+        return translated_text, translated_entities, automation
+    except Exception as error:
+        print(f"[Translation] {language}: {type(error).__name__}; usando a publicação original.")
+        return text, entities, automation

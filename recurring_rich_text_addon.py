@@ -11,6 +11,7 @@ import json
 
 import recurring_messages_addon as recurring
 import telegram_rich_text
+from publication_translation import translate_publication
 
 
 _current_item = contextvars.ContextVar("recurring_rich_text_item", default=None)
@@ -57,7 +58,9 @@ def _wrap_button_publisher(worker):
     async def send_text(destination_chat_id, text, entities, automation):
         rich = _entities_for(text)
         if rich is not None:
-            entities = rich
+            text, entities, automation = await translate_publication(
+                worker.client, text, rich, automation,
+            )
         return await original_send_text(
             destination_chat_id, text, entities, automation
         )
@@ -65,7 +68,9 @@ def _wrap_button_publisher(worker):
     async def send_file(destination_chat_id, file_path, caption, entities, automation):
         rich = _entities_for(caption or "")
         if rich is not None:
-            entities = rich
+            caption, entities, automation = await translate_publication(
+                worker.client, caption or "", rich, automation, limit=1024,
+            )
         return await original_send_file(
             destination_chat_id, file_path, caption, entities, automation
         )
@@ -82,6 +87,9 @@ def _wrap_session_client(worker):
     async def send_message(entity, message="", *args, **kwargs):
         rich = _entities_for(message)
         if rich is not None:
+            message, rich, _ = await translate_publication(
+                client, message, rich, _current_item.get(), include_buttons=False,
+            )
             kwargs["formatting_entities"] = rich
             kwargs["parse_mode"] = None
         return await original_send_message(entity, message, *args, **kwargs)
@@ -90,6 +98,11 @@ def _wrap_session_client(worker):
         caption = kwargs.get("caption") or ""
         rich = _entities_for(caption)
         if rich is not None:
+            translated, rich, _ = await translate_publication(
+                client, caption, rich, _current_item.get(), limit=1024, include_buttons=False,
+            )
+            if translated != caption:
+                kwargs["caption"] = translated
             kwargs["formatting_entities"] = rich
             kwargs["parse_mode"] = None
         return await original_send_file(entity, file, *args, **kwargs)

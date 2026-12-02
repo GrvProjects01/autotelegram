@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 import httpx
 from telethon.errors import FloodWaitError
 
+from publication_translation import translate_publication
 import recurring_messages_addon as recurring
 import recurring_session_transport_addon as session_transport
 
@@ -358,10 +359,13 @@ async def _send_bot_media(worker, item, destination, text, bot_key):
                 entities = telegram_rich_text.build_entities(item, text or "")
             except Exception:
                 entities = []
+            caption, entities, send_config = await translate_publication(
+                worker.client, text or "", entities, send_config, limit=1024,
+            )
             sent = await bot["client"].send_file(
                 resolved,
                 path,
-                caption=text or "",
+                caption=caption,
                 formatting_entities=entities or [],
                 buttons=worker.button_publisher.build_keyboard(send_config),
                 voice_note=True,

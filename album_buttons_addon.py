@@ -12,6 +12,8 @@ import tempfile
 
 from telethon import events
 
+from publication_translation import translate_publication
+
 
 _STATE_LOCK = asyncio.Lock()
 
@@ -126,11 +128,14 @@ def register(worker, session_key):
                 continue
 
             try:
+                text, entities, translated_automation = await translate_publication(
+                    worker.client, _cta_text(automation), [], automation,
+                )
                 sent = await worker.button_publisher.send_text(
                     destination_chat_id=destination,
-                    text=_cta_text(automation),
-                    entities=[],
-                    automation=automation,
+                    text=text,
+                    entities=entities,
+                    automation=translated_automation,
                 )
 
                 async with _STATE_LOCK:
