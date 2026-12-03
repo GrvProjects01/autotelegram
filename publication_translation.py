@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from telethon import types
+from telethon.errors import BadRequestError
 from telethon.tl.functions.messages import TranslateTextRequest
 
 LANGUAGES = frozenset({"en", "es", "pt", "fr", "de", "it"})
@@ -58,6 +59,45 @@ async def _translate_batch(client, language, texts, timeout):
     if len(response.result) != len(texts):
         raise ValueError("Incomplete translation")
     return [item.text.strip() for item in response.result]
+
+
+async def _translate_resilient(client, language, texts, timeout):
+    """Isolate rejected segments without discarding a complete translation."""
+    answers = [None] * len(texts)
+    last_error = None
+    # Bound both the requests and the time spent on each publication.
+    deadline = asyncio.get_running_loop().time() + timeout
+    pending = [(i, min(i + 4, len(texts))) for i in range(0, len(texts), 4)]
+    attempts = 0
+    while pending and attempts < 32:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            break
+        start, end = pending.pop(0)
+        attempts += 1
+        try:
+            answers[start:end] = await _translate_batch(
+                client, language, texts[start:end], timeout=remaining,
+            )
+        except BadRequestError as error:
+            last_error = error
+            # Large/invalid input can poison a vector. Global failures such as
+            # quota exhaustion should not trigger a burst of smaller requests.
+            reason = getattr(error, "message", "")
+            if reason in {"TO_LANG_INVALID", "TRANSLATE_REQ_QUOTA_EXCEEDED", "TRANSLATIONS_DISABLED"}:
+                break
+            if end - start > 1:
+                middle = (start + end) // 2
+                pending[0:0] = [(start, middle), (middle, end)]
+        except (asyncio.TimeoutError, OSError) as error:
+            last_error = error
+            break
+    if any(answer is None or answer == "" for answer in answers):
+        reason = getattr(last_error, "message", "")
+        reason = reason if re.fullmatch(r"[A-Z_]{3,60}", reason) else type(last_error).__name__
+        unresolved = sum(not answer for answer in answers)
+        print(f"[Translation] {language}: incomplete ({unresolved}/{len(texts)}), {reason}")
+    return answers
 
 
 def plain_button_label(label):
@@ -145,10 +185,12 @@ async def translate_publication(client, text, entities, automation, *, limit=409
         if not sources:
             return text, entities, automation
 
-        answers = await _translate_batch(
+        answers = await _translate_resilient(
             client, language, [_translation_input(source) for source in sources], timeout=8,
         )
         for source, value in zip(sources, answers):
+            if value is None:
+                value = source
             if not _MARKUP_TAG.search(source):
                 value = _MARKUP_TAG.sub("", value).strip()
             sources[source] = value or source
@@ -164,13 +206,15 @@ async def translate_publication(client, text, entities, automation, *, limit=409
             ]
             if retry:
                 try:
-                    retried = await _translate_batch(
+                    retried = await _translate_resilient(
                         client,
                         language,
                         [_translation_input(sources[source]).lower() for source in retry],
                         timeout=4,
                     )
                     for source, value in zip(retry, retried):
+                        if not value:
+                            continue
                         value = _MARKUP_TAG.sub("", value).strip()
                         if value and not _PORTUGUESE_WORD.search(value):
                             sources[source] = value.upper() if source.isupper() else value

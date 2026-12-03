@@ -157,3 +157,22 @@ def test_retries_portuguese_heading_and_keeps_mixed_caption_formatting():
     assert spans[0].length == len("🚨 SEE THE CONTENT".encode("utf-16-le")) // 2
     assert isinstance(spans[1], types.MessageEntityBlockquote)
     assert spans[1].offset == spans[0].length + 1
+
+
+def test_telegram_batch_rejection_isolated_to_the_invalid_segment():
+    from telethon.errors import BadRequestError
+
+    calls = []
+
+    async def telegram(request):
+        values = [part.text for part in request.text]
+        calls.append(values)
+        if len(values) > 1 or values == ["Texto inválido"]:
+            raise BadRequestError(request, "INPUT_TEXT_TOO_LONG")
+        return SimpleNamespace(result=[SimpleNamespace(text="Good morning")])
+
+    body, _, _ = asyncio.run(translate_publication(
+        telegram, "Bom dia\nTexto inválido", [], {"translation_language": "en"},
+    ))
+    assert calls == [["Bom dia", "Texto inválido"], ["Bom dia"], ["Texto inválido"]]
+    assert body == "Good morning\nTexto inválido"
