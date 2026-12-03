@@ -130,3 +130,30 @@ def test_markup_in_telegram_response_does_not_leak_into_buttons_or_rich_body():
     assert [(b["url"], b["row"], b["style"]) for b in normalized] == [
         (b["url"], b["row"], b["style"]) for b in buttons
     ]
+
+
+def test_retries_portuguese_heading_and_keeps_mixed_caption_formatting():
+    heading = "🚨 𝗩𝗘𝗝𝗔 𝗢 𝗖𝗢𝗡𝗧𝗘Ú𝗗𝗢"
+    text = heading + "\nAlready in English"
+    heading_units = len(heading.encode("utf-16-le")) // 2
+    entities = [
+        types.MessageEntityBold(offset=0, length=heading_units),
+        types.MessageEntityBlockquote(offset=heading_units + 1, length=18),
+    ]
+    calls = []
+
+    async def telegram(request):
+        parts = [part.text for part in request.text]
+        calls.append(parts)
+        values = parts if len(calls) == 1 else ["🚨 See the content"]
+        return SimpleNamespace(result=[SimpleNamespace(text=value) for value in values])
+
+    body, spans, _ = asyncio.run(translate_publication(
+        telegram, text, entities, {"translation_language": "en"},
+    ))
+    assert calls == [["🚨 VEJA O CONTEÚDO", "Already in English"], ["🚨 veja o conteúdo"]]
+    assert body == "🚨 SEE THE CONTENT\nAlready in English"
+    assert isinstance(spans[0], types.MessageEntityBold)
+    assert spans[0].length == len("🚨 SEE THE CONTENT".encode("utf-16-le")) // 2
+    assert isinstance(spans[1], types.MessageEntityBlockquote)
+    assert spans[1].offset == spans[0].length + 1

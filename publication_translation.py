@@ -4,6 +4,7 @@ import asyncio
 from copy import copy
 from html import unescape
 import re
+import unicodedata
 
 from telethon import types
 from telethon.tl.functions.messages import TranslateTextRequest
@@ -32,6 +33,31 @@ _ENGLISH_CTAS = (
                 r"(?:os )?melhores grupos vip(?: aqui)?", re.I),
      "VIP Groups"),
 )
+
+
+_SMALL_CAPS = str.maketrans("ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ", "abcdefghijklmnoprstuvwyz")
+_PORTUGUESE_WORD = re.compile(
+    r"\b(?:acess[eo]|agora|ainda|aqui|canais|clique|completo[as]?|conteúdo[as]?|"
+    r"daqui|depois|dessa|desse|entre|essa|esse|gente|liber[ae]r?|mais|"
+    r"melhor(?:es)?|n[aã]o|ninguém|nosso[as]?|novo[as]?|para|quebrada|"
+    r"seja|temos|tudo|veja|vers[aã]o|voc[eê]s?)\b",
+    re.IGNORECASE,
+)
+
+
+def _translation_input(value):
+    return unicodedata.normalize("NFKC", value).translate(_SMALL_CAPS)
+
+
+async def _translate_batch(client, language, texts, timeout):
+    request = TranslateTextRequest(
+        to_lang=language,
+        text=[types.TextWithEntities(text=value, entities=[]) for value in texts],
+    )
+    response = await asyncio.wait_for(client(request), timeout=timeout)
+    if len(response.result) != len(texts):
+        raise ValueError("Incomplete translation")
+    return [item.text.strip() for item in response.result]
 
 
 def plain_button_label(label):
@@ -79,6 +105,13 @@ def _split(text, entities):
         boundaries.update((start, end))
         protected.append((start, end))
 
+    # A mixed-language paragraph can make Telegram skip an entire block.
+    # Run each line independently, except inside a protected entity.
+    for index, character in offsets.items():
+        if character < len(text) and text[character] in "\r\n":
+            if not any(left <= index < right for left, right in protected):
+                boundaries.update((index, index + 1))
+
     edges = sorted(boundaries)
     return [
         (start, end, text[offsets[start]:offsets[end]],
@@ -112,20 +145,37 @@ async def translate_publication(client, text, entities, automation, *, limit=409
         if not sources:
             return text, entities, automation
 
-        request = TranslateTextRequest(
-            to_lang=language,
-            text=[types.TextWithEntities(text=value, entities=[]) for value in sources],
+        answers = await _translate_batch(
+            client, language, [_translation_input(source) for source in sources], timeout=8,
         )
-        response = await asyncio.wait_for(client(request), timeout=8)
-        if len(response.result) != len(sources):
-            raise ValueError("Incomplete translation")
-        for source, translated in zip(sources, response.result):
-            value = translated.text.strip()
+        for source, value in zip(sources, answers):
             if not _MARKUP_TAG.search(source):
                 value = _MARKUP_TAG.sub("", value).strip()
-            if not value:
-                raise ValueError("Empty translation")
-            sources[source] = value
+            sources[source] = value or source
+
+        if language == "en":
+            body_sources = {
+                value.strip() for _, _, value, protected in segments
+                if not protected and value.strip() in sources
+            }
+            retry = [
+                source for source in sources if source in body_sources
+                and _PORTUGUESE_WORD.search(_translation_input(sources[source]))
+            ]
+            if retry:
+                try:
+                    retried = await _translate_batch(
+                        client,
+                        language,
+                        [_translation_input(sources[source]).lower() for source in retry],
+                        timeout=4,
+                    )
+                    for source, value in zip(retry, retried):
+                        value = _MARKUP_TAG.sub("", value).strip()
+                        if value and not _PORTUGUESE_WORD.search(value):
+                            sources[source] = value.upper() if source.isupper() else value
+                except Exception as error:
+                    print(f"[Translation] English retry: {type(error).__name__}")
 
         output = []
         offsets = {0: 0}
