@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import copy
+from html import unescape
 import re
 
 from telethon import types
@@ -16,6 +17,37 @@ _PROTECTED_ENTITIES = {
     "MessageEntityPhone", "MessageEntityBankCard", "MessageEntityCode",
     "MessageEntityPre", "MessageEntityCustomEmoji",
 }
+
+
+_MARKUP_TAG = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|"
+    r"tg-spoiler|tg-emoji|span|a)(?:\s+[^<>]*?)?\s*>",
+    re.IGNORECASE,
+)
+_ENGLISH_CTAS = (
+    (re.compile(r"(?:get |unlock |gain )?full access(?: now)?|"
+                r"(?:tenha |obtenha |libere )?acesso (?:completo|total)(?: agora)?", re.I),
+     "Full Access"),
+    (re.compile(r"(?:the )?best vip groups?(?: (?:here|now))?|"
+                r"(?:os )?melhores grupos vip(?: aqui)?", re.I),
+     "VIP Groups"),
+)
+
+
+def plain_button_label(label):
+    """Inline keyboard labels are plain text, even when the message is rich text."""
+    return _MARKUP_TAG.sub("", unescape(label)).strip()
+
+
+def _short_english_cta(label):
+    # Keep surrounding emoji and only shorten whole, recognized calls to action.
+    match = re.fullmatch(r"([^\w]*)([\w][\w \t]*?)([^\w]*)", label)
+    if match:
+        start, words, end = match.groups()
+        for pattern, short in _ENGLISH_CTAS:
+            if pattern.fullmatch(" ".join(words.split())):
+                return start + short + end
+    return label
 
 
 def _utf16_len(text):
@@ -74,7 +106,7 @@ async def translate_publication(client, text, entities, automation, *, limit=409
                 sources[value.strip()] = None
         for button in buttons:
             if isinstance(button, dict) and button.get("enabled", True):
-                label = str(button.get("text") or button.get("label") or "").strip()
+                label = plain_button_label(str(button.get("text") or button.get("label") or ""))
                 if label and any(ch.isalpha() for ch in label) and not _LITERAL.search(label):
                     sources[label] = None
         if not sources:
@@ -89,6 +121,8 @@ async def translate_publication(client, text, entities, automation, *, limit=409
             raise ValueError("Incomplete translation")
         for source, translated in zip(sources, response.result):
             value = translated.text.strip()
+            if not _MARKUP_TAG.search(source):
+                value = _MARKUP_TAG.sub("", value).strip()
             if not value:
                 raise ValueError("Empty translation")
             sources[source] = value
@@ -118,10 +152,13 @@ async def translate_publication(client, text, entities, automation, *, limit=409
         def translate_button(button):
             if not isinstance(button, dict) or not button.get("enabled", True):
                 return button
-            label = str(button.get("text") or button.get("label") or "").strip()
+            label = plain_button_label(str(button.get("text") or button.get("label") or ""))
             if label not in sources or _LITERAL.search(label):
                 return button
-            return {**button, "text": sources[label]}
+            translated = plain_button_label(sources[label]) or label
+            if language == "en":
+                translated = _short_english_cta(translated)
+            return {**button, "text": translated}
 
         if buttons:
             automation = {**automation, "buttons": [translate_button(button) for button in buttons]}

@@ -24,7 +24,7 @@ from telethon.tl.types import (
 
 from dotenv import load_dotenv
 from api_address import resolve_api_url
-from publication_translation import translate_publication
+from publication_translation import LANGUAGES, translate_publication
 from telegram_buttons import TelegramButtonPublisher
 
 
@@ -1442,7 +1442,10 @@ async def publish_single_message(
 
         preserve_media = automation.get("preserve_media", True)
         preserve_caption = automation.get("preserve_caption", True)
-        preserve_formatting = automation.get("preserve_formatting", True)
+        preserve_formatting = (
+            automation.get("preserve_formatting", True)
+            or automation.get("translation_language") in LANGUAGES
+        )
 
         has_caption = bool(message.media) and not isinstance(message.media, MessageMediaWebPage)
         includes_text = not has_caption or not preserve_media or preserve_caption
@@ -1662,7 +1665,10 @@ async def album_handler(event):
 
             preserve_media = automation.get("preserve_media", True)
             preserve_caption = automation.get("preserve_caption", True)
-            preserve_formatting = automation.get("preserve_formatting", True)
+            preserve_formatting = (
+                automation.get("preserve_formatting", True)
+                or automation.get("translation_language") in LANGUAGES
+            )
 
             if not preserve_media or preserve_caption:
                 processed_caption, processed_entities, _ = await translate_publication(
@@ -1868,7 +1874,10 @@ async def edited_message_handler(event):
             continue
 
         preserve_caption = automation.get("preserve_caption", True)
-        preserve_formatting = automation.get("preserve_formatting", True)
+        preserve_formatting = (
+            automation.get("preserve_formatting", True)
+            or automation.get("translation_language") in LANGUAGES
+        )
 
         if message.media and not preserve_caption:
             continue

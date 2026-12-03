@@ -92,3 +92,41 @@ def test_recurring_publisher_translates_selected_variant_and_keyboard():
     assert entities == []
     assert config["buttons"] == [{"text": "Comprar ahora", "url": "https://example.com"}]
     assert task["buttons"][0]["text"] == "Comprar"
+
+
+def test_markup_in_telegram_response_does_not_leak_into_buttons_or_rich_body():
+    from telegram_buttons import TelegramButtonPublisher
+
+    text = "😀 Olá mundo"
+    spans = [
+        types.MessageEntityBold(offset=3, length=9),
+        types.MessageEntityItalic(offset=7, length=5),
+        types.MessageEntityUnderline(offset=7, length=5),
+    ]
+    buttons = [
+        {"text": "⭐ Acesso completo 🟢", "url": "https://example.com/full", "row": 0, "style": "success"},
+        {"text": "🎁 Melhores grupos VIP", "url": "https://example.com/vip", "row": 1, "style": "danger"},
+    ]
+    config = {"translation_language": "en", "buttons": buttons}
+
+    async def telegram(request):
+        assert [part.text for part in request.text] == [
+            "Olá", "mundo", "⭐ Acesso completo 🟢", "🎁 Melhores grupos VIP",
+        ]
+        return SimpleNamespace(result=[SimpleNamespace(text=value) for value in [
+            "<b>Hello</b>", "<i>world</i>",
+            "⭐ <b>GET FULL ACCESS</b> 🟢", "🎁 &lt;b&gt;THE BEST VIP GROUPS HERE&lt;/b&gt;",
+        ]])
+
+    body, entities, outgoing = asyncio.run(translate_publication(telegram, text, spans, config))
+    assert body == "😀 Hello world"
+    assert [(type(e), e.offset, e.length) for e in entities] == [
+        (types.MessageEntityBold, 3, 11),
+        (types.MessageEntityItalic, 9, 5),
+        (types.MessageEntityUnderline, 9, 5),
+    ]
+    normalized = TelegramButtonPublisher.normalize_buttons(outgoing)
+    assert [button["text"] for button in normalized] == ["⭐ Full Access 🟢", "🎁 VIP Groups"]
+    assert [(b["url"], b["row"], b["style"]) for b in normalized] == [
+        (b["url"], b["row"], b["style"]) for b in buttons
+    ]

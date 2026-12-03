@@ -8,6 +8,7 @@ from telethon import TelegramClient, Button
 
 
 load_dotenv()
+from publication_translation import plain_button_label
 
 LEGACY_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 LEGACY_BOT_SESSION_NAME = os.getenv(
@@ -373,7 +374,7 @@ class TelegramButtonPublisher:
             if item.get("enabled", True) is False:
                 continue
 
-            text = str(item.get("text") or item.get("label") or "").strip()
+            text = plain_button_label(str(item.get("text") or item.get("label") or ""))
             url = str(item.get("url") or "").strip()
 
             if not text or not url:
