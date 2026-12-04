@@ -7,7 +7,6 @@ mensagens Telegram e roteamento estrito de publicacao.
 
 import asyncio
 
-import album_buttons_addon
 import automation_controls_addon
 import button_contract_guard
 import button_destination_health
@@ -205,8 +204,6 @@ video_preview_addon.register(worker=worker, session_key=SESSION_KEY)
 # Hardening global para TODAS as publicações de mídia: bot e sessão humana.
 # Também move temporários para o EBS e remove o fallback GetDialogsRequest de bots.
 media_transport_hardening.register(worker=worker, session_key=SESSION_KEY)
-
-album_buttons_addon.register(worker=worker, session_key=SESSION_KEY)
 
 # Camadas do scheduler recorrente. A ordem importa:
 # 1) session adiciona transport=session;

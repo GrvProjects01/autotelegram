@@ -408,6 +408,7 @@ async def rotation_send_text(destination_chat_id, text, entities, automation):
         text,
         formatting_entities=entities or [],
         buttons=keyboard,
+        reply_to=automation.get("_reply_to_message_id"),
     )
 
     await _commit_rotation(key, next_cursor)

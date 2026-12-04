@@ -12,6 +12,7 @@ import json
 
 from collections import defaultdict, OrderedDict
 from types import SimpleNamespace
+import sys
 
 from telethon import TelegramClient, events
 from telethon.errors import ChatForwardsRestrictedError
@@ -24,6 +25,7 @@ from telethon.tl.types import (
 
 from dotenv import load_dotenv
 from api_address import resolve_api_url
+from album_buttons_addon import publish_album_buttons, publish_bot_album
 from publication_translation import LANGUAGES, translate_publication
 from telegram_buttons import TelegramButtonPublisher
 
@@ -1596,12 +1598,7 @@ async def album_handler(event):
     for automation in matches:
         automation_id = automation["id"]
 
-        if automation_has_inline_buttons(automation):
-            print(
-                "[Buttons] A automação possui botões, mas álbuns do Telegram "
-                "não aceitam inline keyboard no próprio grupo de mídia. "
-                "O álbum será preservado sem botão."
-            )
+        publish_via_bot = automation_has_inline_buttons(automation)
 
         processing_key = (
             f"album:"
@@ -1661,7 +1658,8 @@ async def album_handler(event):
             if not destination or str(destination).strip() == str(source_id).strip():
                 continue
 
-            destination_entity = await resolve_destination_entity(destination)
+            if not publish_via_bot:
+                destination_entity = await resolve_destination_entity(destination)
 
             preserve_media = automation.get("preserve_media", True)
             preserve_caption = automation.get("preserve_caption", True)
@@ -1680,13 +1678,16 @@ async def album_handler(event):
                 if not processed_caption:
                     continue
 
-                sent = await client.send_message(
-                    destination_entity,
-                    processed_caption,
-                    formatting_entities=(
-                        processed_entities if preserve_formatting else []
+                entities = processed_entities if preserve_formatting else []
+                if publish_via_bot:
+                    _, _, send_automation = await translate_publication(client, "", [], automation)
+                    sent = await button_publisher.send_text(
+                        destination, processed_caption, entities, send_automation,
                     )
-                )
+                else:
+                    sent = await client.send_message(
+                        destination_entity, processed_caption, formatting_entities=entities,
+                    )
 
                 await remember_self_published(destination, sent.id)
                 await save_message_link(
@@ -1709,52 +1710,83 @@ async def album_handler(event):
 
             async with MEDIA_SEND_SEMAPHORE:
                 sent_messages = None
-                try:
-                    medias = [m.media for m in media_messages]
-                    sent_messages = await client.send_file(
-                        destination_entity,
-                        medias,
-                        caption=captions,
-                        formatting_entities=album_entities
+                if publish_via_bot:
+                    sent_messages = await publish_bot_album(
+                        sys.modules[__name__], destination, media_messages,
+                        captions, album_entities, automation,
                     )
-                except ChatForwardsRestrictedError:
-                    print(
-                        "[Protected Album] Álbum restrito detectado. "
-                        "Baixando mídias para bypass..."
-                    )
-                    temp_files = []
+                else:
                     try:
-                        for msg in media_messages:
-                            path = await client.download_media(msg)
-                            temp_files.append(path)
-
+                        medias = [m.media for m in media_messages]
                         sent_messages = await client.send_file(
                             destination_entity,
-                            temp_files,
+                            medias,
                             caption=captions,
                             formatting_entities=album_entities
                         )
-                        print("[Protected Album] Bypass de álbum enviado com sucesso!")
-                    except Exception as album_err:
-                        print("[Protected Album Error] Falha no bypass do álbum:", str(album_err))
-                        sent_msg = await client.send_message(
-                            destination_entity,
-                            processed_caption or "🔒 Conteúdo de álbum protegido indisponível.",
-                            formatting_entities=(processed_entities if preserve_formatting else [])
+                    except ChatForwardsRestrictedError:
+                        print(
+                            "[Protected Album] Álbum restrito detectado. "
+                            "Baixando mídias para bypass..."
                         )
-                        sent_messages = [sent_msg]
-                    finally:
-                        for file_path in temp_files:
-                            if file_path and os.path.exists(file_path):
-                                os.remove(file_path)
+                        temp_files = []
+                        try:
+                            for msg in media_messages:
+                                path = await client.download_media(msg)
+                                temp_files.append(path)
+
+                            sent_messages = await client.send_file(
+                                destination_entity,
+                                temp_files,
+                                caption=captions,
+                                formatting_entities=album_entities
+                            )
+                            print("[Protected Album] Bypass de álbum enviado com sucesso!")
+                        except Exception as album_err:
+                            print("[Protected Album Error] Falha no bypass do álbum:", str(album_err))
+                            sent_msg = await client.send_message(
+                                destination_entity,
+                                processed_caption or "🔒 Conteúdo de álbum protegido indisponível.",
+                                formatting_entities=(processed_entities if preserve_formatting else [])
+                            )
+                            sent_messages = [sent_msg]
+                        finally:
+                            for file_path in temp_files:
+                                if file_path and os.path.exists(file_path):
+                                    os.remove(file_path)
 
                 if not isinstance(sent_messages, list):
                     sent_messages = [sent_messages]
+
+                confirmed_media = (
+                    len(sent_messages) == len(media_messages)
+                    and all(getattr(msg, "id", None) and getattr(msg, "media", None)
+                            for msg in sent_messages)
+                )
+                if publish_via_bot and confirmed_media and captions[caption_index].strip():
+                    confirmed_media = (
+                        (sent_messages[caption_index].message or "").strip()
+                        == captions[caption_index].strip()
+                    )
+                if publish_via_bot:
+                    immediate_commit = globals().get("commit_publication_local")
+                    for source_message, sent_message in zip(media_messages, sent_messages):
+                        if callable(immediate_commit) and getattr(sent_message, "id", None):
+                            immediate_commit(
+                                automation_id=automation_id,
+                                source_chat_id=source_id,
+                                source_message_id=source_message.id,
+                                source_grouped_id=event.grouped_id,
+                                destination_chat_id=destination,
+                                destination_message_id=sent_message.id,
+                            )
 
                 elapsed = time.monotonic() - started_at
                 print(f"[Album] Publicado: {len(sent_messages)} itens ({elapsed:.2f}s)")
 
                 for source_message, destination_message in zip(media_messages, sent_messages):
+                    if not getattr(destination_message, "id", None):
+                        continue
                     await remember_self_published(destination, destination_message.id)
                     await save_message_link(
                         automation_id=automation_id,
@@ -1765,17 +1797,34 @@ async def album_handler(event):
                         destination_message_id=destination_message.id
                     )
 
+                if publish_via_bot and confirmed_media:
+                    try:
+                        await publish_album_buttons(
+                            sys.modules[__name__], destination, sent_messages[caption_index], automation,
+                        )
+                    except Exception as error:
+                        print(f"[Album] Falha ao anexar botões ao álbum: {type(error).__name__}")
+
                 await send_log(
                     automation_id=automation_id,
                     source_message_id=caption_message.id,
                     destination_message_id=(
-                        sent_messages[0].id if sent_messages else None
+                        getattr(sent_messages[0], "id", None) if sent_messages else None
                     ),
-                    status="published",
+                    status="published" if confirmed_media else "error",
+                    error_message=None if confirmed_media else "album_media_not_confirmed",
                     original_text=original_caption,
                     processed_text=processed_caption
                 )
 
+        except Exception as error:
+            print(f"[Album] Publicação falhou: {type(error).__name__}")
+            await send_log(
+                automation_id=automation_id,
+                source_message_id=caption_message.id,
+                status="error",
+                error_message=f"album_publication_failed: {type(error).__name__}",
+            )
         finally:
             await release_processing_key(processing_key)
 

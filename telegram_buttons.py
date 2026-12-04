@@ -438,6 +438,7 @@ class TelegramButtonPublisher:
             text,
             formatting_entities=entities or [],
             buttons=self.build_keyboard(automation),
+            reply_to=automation.get("_reply_to_message_id"),
         )
         self._remember_destination_bot(destination_chat_id, bot["key"])
         return result
