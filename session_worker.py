@@ -402,6 +402,8 @@ async def rotation_send_text(destination_chat_id, text, entities, automation):
         bot, destination_chat_id
     )
     keyboard, key, next_cursor, selected = await _rotation_keyboard_for_send(automation)
+    if automation.get("_require_inline_keyboard") and not keyboard:
+        return None
 
     result = await bot["client"].send_message(
         destination,

@@ -433,11 +433,14 @@ class TelegramButtonPublisher:
     async def send_text(self, destination_chat_id, text, entities, automation):
         bot = self._get_bot(automation)
         destination = await self._resolve_destination(bot, destination_chat_id)
+        keyboard = self.build_keyboard(automation)
+        if automation.get("_require_inline_keyboard") and not keyboard:
+            return None
         result = await bot["client"].send_message(
             destination,
             text,
             formatting_entities=entities or [],
-            buttons=self.build_keyboard(automation),
+            buttons=keyboard,
             reply_to=automation.get("_reply_to_message_id"),
         )
         self._remember_destination_bot(destination_chat_id, bot["key"])
