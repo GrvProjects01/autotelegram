@@ -5,20 +5,22 @@ from unittest.mock import AsyncMock, patch
 from album_buttons_addon import publish_album_buttons, publish_bot_album
 
 
-def test_bot_uploads_album_with_its_caption_then_replies_to_confirmed_media(tmp_path):
+def test_bot_uploads_album_with_its_caption_then_attaches_buttons_to_confirmed_media(tmp_path):
     media = [SimpleNamespace(id=11), SimpleNamespace(id=12)]
     post = [SimpleNamespace(id=21, media=True), SimpleNamespace(id=22, media=True)]
-    sender = SimpleNamespace(send_file=AsyncMock(return_value=post))
+    sender = AsyncMock()
+    sender.send_file = AsyncMock(return_value=post)
+    sender.build_reply_markup = lambda keyboard: keyboard
     publisher = SimpleNamespace(
         _get_bot=lambda _: {"client": sender},
         _resolve_destination=AsyncMock(return_value="peer"),
         send_text=AsyncMock(return_value=SimpleNamespace(id=23)),
         has_buttons=lambda _: True,
+        build_keyboard=lambda automation: automation["buttons"],
     )
     worker = SimpleNamespace(
         client=AsyncMock(),
         button_publisher=publisher,
-        remember_self_published=AsyncMock(),
     )
     config = {"buttons": [{"text": "VIP", "url": "https://example.com"}]}
 
@@ -38,11 +40,14 @@ def test_bot_uploads_album_with_its_caption_then_replies_to_confirmed_media(tmp_
     asyncio.run(run())
     sender.send_file.assert_awaited_once()
     assert sender.send_file.await_args.kwargs["caption"] == ["Caption", ""]
-    reply = publisher.send_text.await_args.kwargs
-    assert reply["automation"]["_reply_to_message_id"] == 21
-    assert reply["automation"]["buttons"] == config["buttons"]
-    assert reply["text"] == "👇"
-    assert reply["automation"]["_require_inline_keyboard"] is True
+    publisher.send_text.assert_not_awaited()
+    sender.assert_awaited_once()
+    edit = sender.await_args.args[0]
+    assert edit.id == 21
+    assert edit.peer == "peer"
+    assert edit.reply_markup == config["buttons"]
+    assert edit.message is None
+    assert edit.media is None
     assert not list(tmp_path.iterdir())
 
 
@@ -58,7 +63,7 @@ def test_text_only_receipt_never_triggers_album_buttons():
 
 
 
-def test_album_without_valid_buttons_does_not_send_a_reply():
+def test_album_without_valid_buttons_does_not_create_a_post():
     worker = SimpleNamespace(
         button_publisher=SimpleNamespace(has_buttons=lambda _: False, send_text=AsyncMock()),
     )

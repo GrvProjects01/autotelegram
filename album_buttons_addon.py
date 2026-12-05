@@ -1,6 +1,8 @@
-"""Publish bot albums before sending a reply with inline buttons."""
+"""Publish bot albums and attach inline buttons to the existing post."""
 
 import shutil
+
+from telethon import functions
 
 from publication_translation import translate_publication
 from strict_publication_router import _download_media_checked
@@ -36,17 +38,15 @@ async def publish_album_buttons(worker, destination, parent, automation):
         return None
 
     _, _, translated = await translate_publication(worker.client, "", [], automation)
-    sent = await publisher.send_text(
-        destination_chat_id=destination,
-        text="👇",
-        entities=[],
-        automation={
-            **translated,
-            "_reply_to_message_id": parent.id,
-            "_require_inline_keyboard": True,
-        },
-    )
-    if sent is None:
+    keyboard = publisher.build_keyboard(translated)
+    if not keyboard:
         return None
-    await worker.remember_self_published(destination, sent.id)
-    return sent
+
+    bot = publisher._get_bot(automation)
+    peer = await publisher._resolve_destination(bot, destination)
+    client = bot["client"]
+    return await client(functions.messages.EditMessageRequest(
+        peer=peer,
+        id=parent.id,
+        reply_markup=client.build_reply_markup(keyboard),
+    ))
