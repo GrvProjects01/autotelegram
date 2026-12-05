@@ -236,20 +236,9 @@ async def _process_session(worker, store, item, session_key):
     _adopt_session_transport_now(store, item, state, session_key, now)
 
     # Limpeza pendente sempre ocorre com a mesma sessao dona da recorrencia.
-    pending_id = state.get("pending_delete_message_id")
-    if pending_id and delete_previous:
-        deleted = await _delete_session_message(
-            worker,
-            destination_id,
-            pending_id,
-            session_key,
-        )
-        if deleted:
-            store.clear_pending_delete(recurring_id, pending_id, time.time())
-            state["pending_delete_message_id"] = None
-            state["pending_delete_bot_key"] = None
-
-    if now < float(state.get("next_run_at") or 0):
+    if not await recurring.due_after_cleanup(
+        worker, store, item, state, session_key, destination_id, now, delete_previous,
+    ):
         return
 
     text = str(item.get("message_text") or item.get("text") or "").strip()
@@ -289,9 +278,11 @@ async def _process_session(worker, store, item, session_key):
             sent_id,
             transport_key,
             previous_id,
-            transport_key if previous_id else None,
+            state.get("last_bot_key") if previous_id else None,
             next_run,
             sent_at,
+            destination=destination_id,
+            previous_destination=state.get("last_destination_chat_id"),
         )
 
         state.update({
@@ -308,17 +299,8 @@ async def _process_session(worker, store, item, session_key):
             f"dest={destination_id} msg={sent_id} next={recurring._utc_iso(next_run)}"
         )
 
-        if previous_id:
-            deleted = await _delete_session_message(
-                worker,
-                destination_id,
-                previous_id,
-                session_key,
-            )
-            if deleted:
-                store.clear_pending_delete(recurring_id, previous_id, time.time())
-                state["pending_delete_message_id"] = None
-                state["pending_delete_bot_key"] = None
+        if delete_previous:
+            await recurring.drain_deletions(worker, store, recurring_id, session_key)
 
         await recurring._report_state(worker, item, state, "ok")
 

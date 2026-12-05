@@ -438,27 +438,9 @@ async def _process_media(worker, store, item, session_key):
             store, item, state, session_key, now
         )
 
-    pending_id = state.get("pending_delete_message_id")
-    if pending_id and delete_previous:
-        if transport == "session":
-            deleted = await session_transport._delete_session_message(
-                worker, destination, pending_id, session_key
-            )
-        else:
-            bot_key = str(item.get("telegram_bot_key") or "").strip()
-            deleted = await recurring._delete_message(
-                worker,
-                destination,
-                pending_id,
-                state.get("pending_delete_bot_key") or state.get("last_bot_key") or bot_key,
-                session_key,
-            )
-        if deleted:
-            store.clear_pending_delete(recurring_id, pending_id, __import__("time").time())
-            state["pending_delete_message_id"] = None
-            state["pending_delete_bot_key"] = None
-
-    if now < float(state.get("next_run_at") or 0):
+    if not await recurring.due_after_cleanup(
+        worker, store, item, state, session_key, destination, now, delete_previous,
+    ):
         return
 
     try:
@@ -498,9 +480,11 @@ async def _process_media(worker, store, item, session_key):
             sent_id,
             transport_key,
             previous_id,
-            previous_transport or (transport_key if previous_id else None),
+            previous_transport,
             next_run,
             sent_at,
+            destination=destination,
+            previous_destination=state.get("last_destination_chat_id"),
         )
 
         state.update({
@@ -518,23 +502,8 @@ async def _process_media(worker, store, item, session_key):
             f"dest={destination} msg={sent_id} next={recurring._utc_iso(next_run)}"
         )
 
-        if previous_id:
-            if transport == "session":
-                deleted = await session_transport._delete_session_message(
-                    worker, destination, previous_id, session_key
-                )
-            else:
-                deleted = await recurring._delete_message(
-                    worker,
-                    destination,
-                    previous_id,
-                    previous_transport or transport_key,
-                    session_key,
-                )
-            if deleted:
-                store.clear_pending_delete(recurring_id, previous_id, __import__("time").time())
-                state["pending_delete_message_id"] = None
-                state["pending_delete_bot_key"] = None
+        if delete_previous:
+            await recurring.drain_deletions(worker, store, recurring_id, session_key)
 
         await recurring._report_state(worker, item, state, "ok")
 

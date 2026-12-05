@@ -95,6 +95,20 @@ class RecurringStateStore:
                 )
                 """
             )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(recurring_message_state)")}
+            for name in ("last_destination_chat_id", "pending_delete_destination_chat_id"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE recurring_message_state ADD COLUMN {name} TEXT")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS recurring_delete_queue (
+                    recurring_id TEXT NOT NULL,
+                    destination_chat_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    sender_key TEXT NOT NULL,
+                    attempted_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (recurring_id, destination_chat_id, message_id)
+                )
+            """)
             db.commit()
 
     def get_or_create(self, item, now):
@@ -110,7 +124,8 @@ class RecurringStateStore:
                 """
                 SELECT config_signature, last_message_id, last_bot_key,
                        pending_delete_message_id, pending_delete_bot_key,
-                       next_run_at, last_sent_at
+                       next_run_at, last_sent_at, last_destination_chat_id,
+                       pending_delete_destination_chat_id
                 FROM recurring_message_state
                 WHERE recurring_id = ?
                 """,
@@ -146,7 +161,29 @@ class RecurringStateStore:
                 "pending_delete_bot_key": row[4],
                 "next_run_at": float(row[5]),
                 "last_sent_at": row[6],
+                "last_destination_chat_id": row[7],
             }
+
+            destination = str(item.get("destination_chat_id") or "").strip()
+            legacy_destination = destination if row[0] == signature else ""
+            # An empty stored destination marks unknown provenance permanently.
+            if row[1] and row[7] is None:
+                state["last_destination_chat_id"] = legacy_destination
+                db.execute(
+                    "UPDATE recurring_message_state SET last_destination_chat_id = ? WHERE recurring_id = ?",
+                    (legacy_destination, recurring_id),
+                )
+
+            pending_destination = row[8]
+            if row[3] and pending_destination is None:
+                pending_destination = legacy_destination
+                db.execute(
+                    "UPDATE recurring_message_state SET pending_delete_destination_chat_id = ? WHERE recurring_id = ?",
+                    (pending_destination, recurring_id),
+                )
+            if pending_destination and row[3] and row[4]:
+                self._enqueue(db, recurring_id, pending_destination, row[3], row[4])
+            db.commit()
 
             # Mudanca de bot/destino/intervalo nao apaga historico. Apenas adota
             # a nova assinatura; o proximo envio segue o relogio ja persistido.
@@ -164,9 +201,23 @@ class RecurringStateStore:
 
             return state
 
-    def commit_send(self, recurring_id, new_message_id, bot_key, previous_message_id, previous_bot_key, next_run_at, now):
+    @staticmethod
+    def _enqueue(db, recurring_id, destination, message_id, sender_key):
+        db.execute(
+            """INSERT OR IGNORE INTO recurring_delete_queue
+               (recurring_id, destination_chat_id, message_id, sender_key)
+               VALUES (?, ?, ?, ?)""",
+            (str(recurring_id), str(destination), str(message_id), str(sender_key)),
+        )
+
+    def commit_send(self, recurring_id, new_message_id, bot_key, previous_message_id,
+                    previous_bot_key, next_run_at, now, *, destination=None,
+                    previous_destination=None):
         """Commit sincrono IMEDIATO apos Telegram aceitar a nova mensagem."""
+        has_previous = bool(previous_destination and previous_message_id and previous_bot_key)
         with self._connect() as db:
+            if has_previous:
+                self._enqueue(db, recurring_id, previous_destination, previous_message_id, previous_bot_key)
             db.execute(
                 """
                 UPDATE recurring_message_state
@@ -176,35 +227,98 @@ class RecurringStateStore:
                     pending_delete_bot_key = ?,
                     next_run_at = ?,
                     last_sent_at = ?,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_destination_chat_id = ?,
+                    pending_delete_destination_chat_id = ?
                 WHERE recurring_id = ?
                 """,
                 (
                     str(new_message_id),
                     str(bot_key or ""),
-                    str(previous_message_id) if previous_message_id else None,
-                    str(previous_bot_key or bot_key or "") if previous_message_id else None,
+                    str(previous_message_id) if has_previous else None,
+                    str(previous_bot_key) if has_previous else None,
                     float(next_run_at),
                     float(now),
                     float(now),
+                    destination,
+                    previous_destination if has_previous else None,
                     str(recurring_id),
                 ),
             )
             db.commit()
 
-    def clear_pending_delete(self, recurring_id, message_id, now):
+    def pending_deletions(self, recurring_id, now):
         with self._connect() as db:
-            db.execute(
-                """
-                UPDATE recurring_message_state
-                SET pending_delete_message_id = NULL,
-                    pending_delete_bot_key = NULL,
-                    updated_at = ?
-                WHERE recurring_id = ? AND pending_delete_message_id = ?
-                """,
-                (float(now), str(recurring_id), str(message_id)),
-            )
-            db.commit()
+            return db.execute(
+                """SELECT destination_chat_id, message_id, sender_key
+                   FROM recurring_delete_queue
+                   WHERE recurring_id = ? AND (attempted_at = 0 OR attempted_at <= ?)
+                   ORDER BY attempted_at LIMIT 4""",
+                (str(recurring_id), now - 60),
+            ).fetchall()
+
+    def has_pending_deletion(self, recurring_id, destination):
+        with self._connect() as db:
+            return db.execute(
+                """SELECT 1 FROM recurring_delete_queue
+                   WHERE recurring_id = ? AND destination_chat_id = ? LIMIT 1""",
+                (str(recurring_id), str(destination)),
+            ).fetchone() is not None
+
+    def settle_deletion(self, recurring_id, destination, message_id, now, deleted):
+        key = (str(recurring_id), str(destination), str(message_id))
+        with self._connect() as db:
+            if deleted:
+                db.execute(
+                    """DELETE FROM recurring_delete_queue
+                       WHERE recurring_id = ? AND destination_chat_id = ? AND message_id = ?""",
+                    key,
+                )
+                db.execute(
+                    """UPDATE recurring_message_state
+                       SET pending_delete_message_id = NULL, pending_delete_bot_key = NULL,
+                           pending_delete_destination_chat_id = NULL
+                       WHERE recurring_id = ? AND pending_delete_message_id = ?
+                       AND (pending_delete_destination_chat_id IS NULL
+                            OR pending_delete_destination_chat_id = ?)""",
+                    (key[0], key[2], key[1]),
+                )
+            else:
+                db.execute(
+                    """UPDATE recurring_delete_queue SET attempted_at = ?
+                       WHERE recurring_id = ? AND destination_chat_id = ? AND message_id = ?""",
+                    (now, *key),
+                )
+
+
+async def drain_deletions(worker, store, recurring_id, session_key):
+    # Only delete the exact message whose sender and chat were recorded.
+    from recurring_session_transport_addon import _delete_session_message
+
+    for destination, message_id, sender in store.pending_deletions(recurring_id, time.time()):
+        if sender == f"session:{session_key}":
+            deleted = await _delete_session_message(worker, destination, message_id, session_key)
+        elif sender.startswith("session:"):
+            deleted = False
+            print(f"[Recurring:{session_key}] DELETE WAIT id={recurring_id} sender={sender}")
+        else:
+            deleted = await _delete_message(worker, destination, message_id, sender, session_key)
+        store.settle_deletion(recurring_id, destination, message_id, time.time(), deleted)
+
+
+async def due_after_cleanup(worker, store, item, state, session_key, destination, now, delete_previous):
+    recurring_id = str(item["id"])
+    if delete_previous:
+        await drain_deletions(worker, store, recurring_id, session_key)
+    if now < float(state.get("next_run_at") or 0):
+        return False
+    if delete_previous and store.has_pending_deletion(recurring_id, destination):
+        await _report_state(
+            worker, item, state, "error",
+            error="Envio aguardando a exclusão anterior. Confira a permissão de apagar mensagens no Telegram.",
+        )
+        return False
+    return True
 
 
 async def _delete_message(worker, destination_chat_id, message_id, bot_key, session_key):
@@ -216,7 +330,7 @@ async def _delete_message(worker, destination_chat_id, message_id, bot_key, sess
         destination = await worker.button_publisher._resolve_destination(
             bot, destination_chat_id
         )
-        await bot["client"].delete_messages(destination, [int(message_id)])
+        await bot["client"].delete_messages(destination, [int(message_id)], revoke=True)
         print(
             f"[Recurring:{session_key}] DELETE OK dest={destination_chat_id} msg={message_id} bot={bot['key']}"
         )
@@ -298,21 +412,9 @@ async def _process_one(worker, store, item, session_key):
         return
 
     # Retry de limpeza pendente antes do proximo envio.
-    pending_id = state.get("pending_delete_message_id")
-    if pending_id and delete_previous:
-        deleted = await _delete_message(
-            worker,
-            destination,
-            pending_id,
-            state.get("pending_delete_bot_key") or state.get("last_bot_key") or bot_key,
-            session_key,
-        )
-        if deleted:
-            store.clear_pending_delete(recurring_id, pending_id, time.time())
-            state["pending_delete_message_id"] = None
-            state["pending_delete_bot_key"] = None
-
-    if now < float(state.get("next_run_at") or 0):
+    if not await due_after_cleanup(
+        worker, store, item, state, session_key, destination, now, delete_previous,
+    ):
         return
 
     text = str(item.get("message_text") or item.get("text") or "").strip()
@@ -350,6 +452,8 @@ async def _process_one(worker, store, item, session_key):
             previous_bot,
             next_run,
             sent_at,
+            destination=destination,
+            previous_destination=state.get("last_destination_chat_id"),
         )
 
         state.update({
@@ -366,18 +470,8 @@ async def _process_one(worker, store, item, session_key):
             f"dest={destination} msg={sent_id} next={_utc_iso(next_run)}"
         )
 
-        if previous_id:
-            deleted = await _delete_message(
-                worker,
-                destination,
-                previous_id,
-                previous_bot or bot_key,
-                session_key,
-            )
-            if deleted:
-                store.clear_pending_delete(recurring_id, previous_id, time.time())
-                state["pending_delete_message_id"] = None
-                state["pending_delete_bot_key"] = None
+        if delete_previous:
+            await drain_deletions(worker, store, recurring_id, session_key)
 
         await _report_state(worker, item, state, "ok")
 
