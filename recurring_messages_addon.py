@@ -12,6 +12,7 @@ O endpoint pode ainda nao existir durante rollout do frontend. Nesse caso o addo
 fica ocioso e tenta novamente sem derrubar o worker principal.
 """
 
+import recurring_publication_guard
 import asyncio
 import hashlib
 import json
@@ -438,6 +439,7 @@ async def _process_one(worker, store, item, session_key):
         if sent_id is None:
             raise RuntimeError("Telegram nao retornou message_id para mensagem recorrente")
 
+        recurring_publication_guard.remember(destination, sent_id)
         sent_at = time.time()
         next_run = sent_at + interval_seconds
         previous_id = state.get("last_message_id") if delete_previous else None

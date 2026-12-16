@@ -10,6 +10,7 @@ import hashlib
 import json
 
 import recurring_messages_addon as recurring
+import recurring_publication_guard
 import telegram_rich_text
 from publication_translation import translate_publication
 
@@ -38,7 +39,8 @@ def _config_signature(item):
 async def _process_one(worker, store, item, session_key):
     token = _current_item.set(item)
     try:
-        return await _original_process_one(worker, store, item, session_key)
+        async with recurring_publication_guard.tracking(item.get("destination_chat_id")):
+            return await _original_process_one(worker, store, item, session_key)
     finally:
         _current_item.reset(token)
 

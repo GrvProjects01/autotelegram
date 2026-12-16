@@ -16,6 +16,7 @@ transport=session e registrado antes de media, a validacao de sessao nao e
 perdida pela camada de midia.
 """
 
+import recurring_publication_guard
 import ipaddress
 import os
 import subprocess
@@ -464,6 +465,9 @@ async def _process_media(worker, store, item, session_key):
         sent_id = getattr(sent, "id", None)
         if sent_id is None:
             raise RuntimeError("Telegram nao retornou message_id para recorrencia com midia")
+
+        recurring_publication_guard.remember(destination, sent_id)
+
 
         if transport == "session":
             remember = getattr(worker, "remember_self_published", None)

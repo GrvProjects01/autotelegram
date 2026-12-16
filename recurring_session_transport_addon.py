@@ -11,6 +11,7 @@ Estende recurring_messages_addon sem criar um segundo scheduler:
 - FloodWait adia o proximo ciclo em vez de martelar a API.
 """
 
+import recurring_publication_guard
 import asyncio
 import re
 import sqlite3
@@ -261,6 +262,8 @@ async def _process_session(worker, store, item, session_key):
         sent_id = getattr(sent, "id", None)
         if sent_id is None:
             raise RuntimeError("Telegram nao retornou message_id para recorrencia por sessao")
+
+        recurring_publication_guard.remember(destination_id, sent_id)
 
         # Impede que handlers do proprio worker tratem a recorrencia como origem nova.
         remember = getattr(worker, "remember_self_published", None)

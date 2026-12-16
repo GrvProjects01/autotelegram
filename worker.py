@@ -1,4 +1,5 @@
 import os
+import recurring_publication_guard
 import re
 import copy
 import asyncio
@@ -1844,6 +1845,10 @@ async def new_message_handler(event):
     if getattr(event, "out", False):
         if await is_self_published(source_id, message.id):
             return
+
+    if await recurring_publication_guard.is_recurring(source_id, message.id):
+        return
+
 
     if getattr(message, "grouped_id", None):
         return
