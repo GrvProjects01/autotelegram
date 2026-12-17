@@ -506,10 +506,9 @@ async def _process_media(worker, store, item, session_key):
             f"dest={destination} msg={sent_id} next={recurring._utc_iso(next_run)}"
         )
 
-        if delete_previous:
-            await recurring.drain_deletions(worker, store, recurring_id, session_key)
-
-        await recurring._report_state(worker, item, state, "ok")
+        await recurring.report_after_send(
+            worker, store, item, state, session_key, destination, delete_previous,
+        )
 
     except FloodWaitError as error:
         wait_seconds = max(1, int(getattr(error, "seconds", 60) or 60))

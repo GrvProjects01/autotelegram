@@ -204,11 +204,7 @@ async def _delete_session_message(worker, destination_chat_id, message_id, sessi
         return True
     try:
         destination = await _resolve_session_destination(worker, destination_chat_id)
-        await worker.client.delete_messages(
-            destination,
-            [int(message_id)],
-            revoke=True,
-        )
+        await recurring.delete_and_confirm(worker.client, destination, message_id)
         print(
             f"[Recurring Session:{session_key}] DELETE OK "
             f"dest={destination_chat_id} msg={message_id}"
@@ -302,10 +298,9 @@ async def _process_session(worker, store, item, session_key):
             f"dest={destination_id} msg={sent_id} next={recurring._utc_iso(next_run)}"
         )
 
-        if delete_previous:
-            await recurring.drain_deletions(worker, store, recurring_id, session_key)
-
-        await recurring._report_state(worker, item, state, "ok")
+        await recurring.report_after_send(
+            worker, store, item, state, session_key, destination_id, delete_previous,
+        )
 
     except FloodWaitError as error:
         wait_seconds = max(1, int(getattr(error, "seconds", 60) or 60))

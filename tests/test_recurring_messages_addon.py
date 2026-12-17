@@ -152,3 +152,20 @@ def test_due_send_waits_for_cleanup_in_same_chat_only(tmp_path):
             )
 
     asyncio.run(check())
+
+
+def test_delete_requires_telegram_to_stop_returning_the_message():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import pytest
+
+    client = AsyncMock()
+    client.get_messages.side_effect = [object(), None]
+
+    with pytest.raises(RuntimeError, match="ainda retorna"):
+        asyncio.run(recurring.delete_and_confirm(client, "chat", "42"))
+
+    asyncio.run(recurring.delete_and_confirm(client, "chat", "42"))
+    client.delete_messages.assert_awaited_with("chat", [42], revoke=True)
+    client.get_messages.assert_awaited_with("chat", ids=42)

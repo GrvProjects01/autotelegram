@@ -322,6 +322,26 @@ async def due_after_cleanup(worker, store, item, state, session_key, destination
     return True
 
 
+async def delete_and_confirm(client, destination, message_id):
+    message_id = int(message_id)
+    await client.delete_messages(destination, [message_id], revoke=True)
+    if await client.get_messages(destination, ids=message_id) is not None:
+        raise RuntimeError("Telegram ainda retorna a mensagem anterior")
+
+
+async def report_after_send(worker, store, item, state, session_key, destination, delete_previous):
+    if delete_previous:
+        recurring_id = str(item["id"])
+        await drain_deletions(worker, store, recurring_id, session_key)
+        if store.has_pending_deletion(recurring_id, destination):
+            await _report_state(
+                worker, item, state, "error",
+                error="Mensagem enviada. A exclusão da mensagem anterior ainda está pendente.",
+            )
+            return
+    await _report_state(worker, item, state, "ok")
+
+
 async def _delete_message(worker, destination_chat_id, message_id, bot_key, session_key):
     if not message_id:
         return True
@@ -331,7 +351,7 @@ async def _delete_message(worker, destination_chat_id, message_id, bot_key, sess
         destination = await worker.button_publisher._resolve_destination(
             bot, destination_chat_id
         )
-        await bot["client"].delete_messages(destination, [int(message_id)], revoke=True)
+        await delete_and_confirm(bot["client"], destination, message_id)
         print(
             f"[Recurring:{session_key}] DELETE OK dest={destination_chat_id} msg={message_id} bot={bot['key']}"
         )
@@ -472,10 +492,9 @@ async def _process_one(worker, store, item, session_key):
             f"dest={destination} msg={sent_id} next={_utc_iso(next_run)}"
         )
 
-        if delete_previous:
-            await drain_deletions(worker, store, recurring_id, session_key)
-
-        await _report_state(worker, item, state, "ok")
+        await report_after_send(
+            worker, store, item, state, session_key, destination, delete_previous,
+        )
 
     except Exception as error:
         print(
