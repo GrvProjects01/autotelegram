@@ -1382,6 +1382,9 @@ async def publish_single_message(
     source_id,
     automation
 ):
+    if await recurring_publication_guard.is_recurring(source_id, message.id):
+        return
+
     automation_id = automation["id"]
 
     processing_key = (
@@ -1574,6 +1577,10 @@ async def album_handler(event):
 
     if getattr(event, "out", False):
         if await is_self_published_album(source_id, event.messages):
+            return
+
+    for message in event.messages:
+        if await recurring_publication_guard.is_recurring(source_id, message.id):
             return
 
     matches = await get_matching_automations(source_id)
@@ -1845,10 +1852,6 @@ async def new_message_handler(event):
     if getattr(event, "out", False):
         if await is_self_published(source_id, message.id):
             return
-
-    if await recurring_publication_guard.is_recurring(source_id, message.id):
-        return
-
 
     if getattr(message, "grouped_id", None):
         return

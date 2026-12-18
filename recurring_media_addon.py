@@ -466,14 +466,6 @@ async def _process_media(worker, store, item, session_key):
         if sent_id is None:
             raise RuntimeError("Telegram nao retornou message_id para recorrencia com midia")
 
-        recurring_publication_guard.remember(destination, sent_id)
-
-
-        if transport == "session":
-            remember = getattr(worker, "remember_self_published", None)
-            if callable(remember):
-                await remember(destination, sent_id)
-
         sent_at = __import__("time").time()
         next_run = sent_at + interval_seconds
         previous_id = state.get("last_message_id") if delete_previous else None
@@ -491,6 +483,8 @@ async def _process_media(worker, store, item, session_key):
             previous_destination=state.get("last_destination_chat_id"),
         )
 
+        recurring_publication_guard.remember(destination, sent_id)
+
         state.update({
             "last_message_id": str(sent_id),
             "last_bot_key": transport_key,
@@ -505,6 +499,11 @@ async def _process_media(worker, store, item, session_key):
             f"transport={transport} type={_media_type(item)} bytes={size} "
             f"dest={destination} msg={sent_id} next={recurring._utc_iso(next_run)}"
         )
+
+        if transport == "session":
+            remember = getattr(worker, "remember_self_published", None)
+            if callable(remember):
+                await remember(destination, sent_id)
 
         await recurring.report_after_send(
             worker, store, item, state, session_key, destination, delete_previous,

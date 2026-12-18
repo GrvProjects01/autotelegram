@@ -309,11 +309,15 @@ async def drain_deletions(worker, store, recurring_id, session_key):
 
 async def due_after_cleanup(worker, store, item, state, session_key, destination, now, delete_previous):
     recurring_id = str(item["id"])
+    had_pending = delete_previous and store.has_pending_deletion(recurring_id, destination)
     if delete_previous:
         await drain_deletions(worker, store, recurring_id, session_key)
+    pending = delete_previous and store.has_pending_deletion(recurring_id, destination)
     if now < float(state.get("next_run_at") or 0):
+        if had_pending and not pending:
+            await _report_state(worker, item, state, "ok")
         return False
-    if delete_previous and store.has_pending_deletion(recurring_id, destination):
+    if pending:
         await _report_state(
             worker, item, state, "error",
             error="Envio aguardando a exclusão anterior. Confira a permissão de apagar mensagens no Telegram.",
@@ -459,7 +463,6 @@ async def _process_one(worker, store, item, session_key):
         if sent_id is None:
             raise RuntimeError("Telegram nao retornou message_id para mensagem recorrente")
 
-        recurring_publication_guard.remember(destination, sent_id)
         sent_at = time.time()
         next_run = sent_at + interval_seconds
         previous_id = state.get("last_message_id") if delete_previous else None
@@ -477,6 +480,8 @@ async def _process_one(worker, store, item, session_key):
             destination=destination,
             previous_destination=state.get("last_destination_chat_id"),
         )
+
+        recurring_publication_guard.remember(destination, sent_id)
 
         state.update({
             "last_message_id": str(sent_id),

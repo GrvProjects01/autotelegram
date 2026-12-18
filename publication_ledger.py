@@ -10,6 +10,7 @@ Objetivos:
 import os
 import sqlite3
 import time
+from contextlib import closing
 
 
 DEFAULT_CLAIM_TTL = int(os.getenv("TELEGRAM_PUBLICATION_CLAIM_TTL", "300"))
@@ -54,7 +55,32 @@ def _connect(path):
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS recurring_publications (
+            chat_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            PRIMARY KEY (chat_id, message_id)
+        )
+        """
+    )
     return conn
+
+
+def remember_recurring(chat_id, message_id):
+    with closing(_connect(_db_path())) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO recurring_publications VALUES (?, ?)",
+            (chat_id, message_id),
+        )
+
+
+def is_recurring(chat_id, message_id):
+    with closing(_connect(_db_path())) as conn:
+        return conn.execute(
+            "SELECT 1 FROM recurring_publications WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id),
+        ).fetchone() is not None
 
 
 def _local_find(conn, source_chat_id, source_message_id, automation_id=None):

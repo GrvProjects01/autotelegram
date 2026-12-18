@@ -4,6 +4,8 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 
+import publication_ledger
+
 _pending = {}
 _recent = {}
 _TTL = 120
@@ -28,7 +30,9 @@ def remember(destination, message_id):
     for key, expires in list(_recent.items()):
         if expires <= now:
             del _recent[key]
-    _recent[(str(destination).strip(), str(message_id))] = now + _TTL
+    key = (str(destination).strip(), str(message_id))
+    _recent[key] = now + _TTL
+    publication_ledger.remember_recurring(*key)
 
 
 async def is_recurring(chat_id, message_id):
@@ -37,4 +41,5 @@ async def is_recurring(chat_id, message_id):
     pending = tuple(_pending.get(chat, ()))
     if pending:
         await asyncio.gather(*(finished.wait() for finished in pending))
-    return _recent.get((chat, str(message_id)), 0) > time.monotonic()
+    key = (chat, str(message_id))
+    return _recent.get(key, 0) > time.monotonic() or publication_ledger.is_recurring(*key)

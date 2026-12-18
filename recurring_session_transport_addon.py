@@ -259,13 +259,6 @@ async def _process_session(worker, store, item, session_key):
         if sent_id is None:
             raise RuntimeError("Telegram nao retornou message_id para recorrencia por sessao")
 
-        recurring_publication_guard.remember(destination_id, sent_id)
-
-        # Impede que handlers do proprio worker tratem a recorrencia como origem nova.
-        remember = getattr(worker, "remember_self_published", None)
-        if callable(remember):
-            await remember(destination_id, sent_id)
-
         sent_at = time.time()
         next_run = sent_at + interval_seconds
         previous_id = state.get("last_message_id") if delete_previous else None
@@ -284,6 +277,8 @@ async def _process_session(worker, store, item, session_key):
             previous_destination=state.get("last_destination_chat_id"),
         )
 
+        recurring_publication_guard.remember(destination_id, sent_id)
+
         state.update({
             "last_message_id": str(sent_id),
             "last_bot_key": transport_key,
@@ -297,6 +292,10 @@ async def _process_session(worker, store, item, session_key):
             f"[Recurring Session:{session_key}] SEND OK id={recurring_id} "
             f"dest={destination_id} msg={sent_id} next={recurring._utc_iso(next_run)}"
         )
+
+        remember = getattr(worker, "remember_self_published", None)
+        if callable(remember):
+            await remember(destination_id, sent_id)
 
         await recurring.report_after_send(
             worker, store, item, state, session_key, destination_id, delete_previous,

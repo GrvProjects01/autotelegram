@@ -5,6 +5,7 @@ activated, at a configurable interval, without interfering with live delivery.
 State is persisted locally per Telegram session.
 """
 
+import recurring_publication_guard
 import asyncio
 import contextvars
 import hashlib
@@ -328,6 +329,16 @@ async def _process_automation(worker, state, automation, session_key, state_path
                 f"[History:{session_key}] SKIP não-publicável automação={automation_id} "
                 f"origem_msg={messages[0].id}-{unit_last_id}"
             )
+            continue
+
+        recurring = [
+            message for message in messages
+            if await recurring_publication_guard.is_recurring(source_id, message.id)
+        ]
+        if recurring:
+            cursor = unit_last_id
+            item["cursor_message_id"] = cursor
+            _save_state(state_path, state)
             continue
 
         if await _already_published(worker, automation, source_id, messages):
