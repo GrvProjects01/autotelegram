@@ -22,6 +22,16 @@ require_root_or_sudo() {
 }
 
 require_root_or_sudo
+SYSTEMCTL=(systemctl)
+if [[ "$(id -u)" -ne 0 ]]; then
+  SYSTEMCTL=(sudo systemctl)
+fi
+
+WORKER_SERVICES=(telegram-worker@primary)
+if "${SYSTEMCTL[@]}" is-active --quiet telegram-worker@conta2; then
+  WORKER_SERVICES+=(telegram-worker@conta2)
+fi
+
 [[ -d "$PROJECT_DIR/.git" ]] || fail "repositorio nao encontrado em $PROJECT_DIR"
 [[ -f "$SERVICE_TEMPLATE_SRC" ]] || fail "template systemd ausente: $SERVICE_TEMPLATE_SRC"
 
@@ -47,6 +57,7 @@ run_as_deploy_user git -C "$PROJECT_DIR" pull --ff-only origin "$DEPLOY_BRANCH"
 DEPLOY_SHA="$(run_as_deploy_user git -C "$PROJECT_DIR" rev-parse HEAD)"
 log "commit em deploy: $DEPLOY_SHA"
 
+log "workers selecionados para restart: ${WORKER_SERVICES[*]}"
 log "resumo das recorrencias antes do restart"
 journalctl -u 'telegram-worker@*' --since '4 hours ago' --no-pager -o cat \
   | "$VENV_DIR/bin/python" -c '
@@ -132,7 +143,7 @@ if [[ -x "$VENV_DIR/bin/pytest" ]]; then
 fi
 
 log "diagnostico pre-restart dos workers"
-for service in telegram-worker@primary; do
+for service in "${WORKER_SERVICES[@]}"; do
   log "pre-restart $service"
   if [[ "$(id -u)" -eq 0 ]]; then
     systemctl show "$service" -p ActiveState -p SubState -p NRestarts -p ExecMainStatus -p ExecMainStartTimestamp -p ActiveEnterTimestamp --no-pager 2>/dev/null || true
@@ -164,16 +175,18 @@ if [[ "$(id -u)" -eq 0 ]]; then
   systemctl daemon-reload
   systemctl disable --now telegram-worker 2>/dev/null || true
   systemctl disable --now telegram-worker@marca_b 2>/dev/null || true
-  systemctl reset-failed telegram-worker@primary 2>/dev/null || true
-  systemctl restart telegram-worker@primary
 else
   sudo cp "$SERVICE_TEMPLATE_SRC" "$SERVICE_TEMPLATE_DST"
   sudo systemctl daemon-reload
   sudo systemctl disable --now telegram-worker 2>/dev/null || true
   sudo systemctl disable --now telegram-worker@marca_b 2>/dev/null || true
-  sudo systemctl reset-failed telegram-worker@primary 2>/dev/null || true
-  sudo systemctl restart telegram-worker@primary
 fi
+
+for service in "${WORKER_SERVICES[@]}"; do
+  log "reiniciando $service com sha=$DEPLOY_SHA"
+  "${SYSTEMCTL[@]}" reset-failed "$service" 2>/dev/null || true
+  "${SYSTEMCTL[@]}" restart "$service"
+done
 
 log "aguardando workers estabilizarem"
 sleep 8
@@ -194,7 +207,9 @@ check_service() {
   log "$service: active"
 }
 
-check_service telegram-worker@primary
+for service in "${WORKER_SERVICES[@]}"; do
+  check_service "$service"
+done
 
 log "probe de cutover ROCFORT API v2"
 run_as_deploy_user "$VENV_DIR/bin/python" - <<'PY'
