@@ -59,7 +59,7 @@ log "commit em deploy: $DEPLOY_SHA"
 
 log "workers selecionados para restart: ${WORKER_SERVICES[*]}"
 log "resumo das recorrencias antes do restart"
-journalctl -u 'telegram-worker@*' --since '4 hours ago' --no-pager -o cat \
+journalctl -u 'telegram-worker@*' --since '72 hours ago' --no-pager -o cat \
   | "$VENV_DIR/bin/python" -c '
 import collections
 import re
@@ -149,12 +149,12 @@ for service in "${WORKER_SERVICES[@]}"; do
     systemctl show "$service" -p ActiveState -p SubState -p NRestarts -p ExecMainStatus -p ExecMainStartTimestamp -p ActiveEnterTimestamp --no-pager 2>/dev/null || true
     journalctl -u "$service" --since "90 minutes ago" --no-pager 2>/dev/null \
       | grep -Ei 'heartbeat|http resilience|timeout|connect|disconnect|error|exception|traceback|killed|oom|failed|reconnect|flood|server|network' \
-      | tail -n 220 || true
+      | tail -n 25 || true
   else
     sudo systemctl show "$service" -p ActiveState -p SubState -p NRestarts -p ExecMainStatus -p ExecMainStartTimestamp -p ActiveEnterTimestamp --no-pager 2>/dev/null || true
     sudo journalctl -u "$service" --since "90 minutes ago" --no-pager 2>/dev/null \
       | grep -Ei 'heartbeat|http resilience|timeout|connect|disconnect|error|exception|traceback|killed|oom|failed|reconnect|flood|server|network' \
-      | tail -n 220 || true
+      | tail -n 25 || true
   fi
 done
 
