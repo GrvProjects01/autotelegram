@@ -47,6 +47,47 @@ run_as_deploy_user git -C "$PROJECT_DIR" pull --ff-only origin "$DEPLOY_BRANCH"
 DEPLOY_SHA="$(run_as_deploy_user git -C "$PROJECT_DIR" rev-parse HEAD)"
 log "commit em deploy: $DEPLOY_SHA"
 
+log "resumo das recorrencias antes do restart"
+journalctl -u 'telegram-worker@*' --since '4 hours ago' --no-pager -o cat \
+  | "$VENV_DIR/bin/python" -c '
+import collections
+import re
+import sys
+
+counts = collections.Counter()
+unconfirmed = collections.defaultdict(set)
+latest_errors = collections.defaultdict(collections.deque)
+for line in sys.stdin:
+    match = re.search(r"\[Recurring(?: Media| Session)?:([^\]]+)\] (SEND|DELETE) (OK|FAIL|WAIT)\b", line)
+    if not match:
+        continue
+    session, operation, status = match.groups()
+    counts[session, operation, status] += 1
+    if session != "conta2":
+        continue
+    ids = re.search(r"\bdest=(-?\d+) msg=(\d+)", line)
+    if ids and status == "OK":
+        chat, message = ids.groups()
+        if operation == "SEND":
+            unconfirmed[chat].add(int(message))
+        else:
+            unconfirmed[chat].discard(int(message))
+    if status in {"FAIL", "WAIT"}:
+        details = re.findall(r"(?:dest=-?\d+|msg=\d+|\b[A-Za-z]+Error\b)", line)
+        queue = latest_errors[operation]
+        queue.append(" ".join(details))
+        if len(queue) > 4:
+            queue.popleft()
+
+for (session, operation, status), count in sorted(counts.items()):
+    print(f"[RecurringAudit] {session} {operation} {status}: {count}")
+for chat, messages in sorted(unconfirmed.items()):
+    if messages:
+        print(f"[RecurringAudit] conta2 dest={chat} sends_without_delete={len(messages)} sample={sorted(messages)[-4:]}")
+for operation, details in sorted(latest_errors.items()):
+    print(f"[RecurringAudit] conta2 {operation} errors={list(details)}")
+' || true
+
 if [[ -f "$PROJECT_DIR/requirements.txt" ]]; then
   [[ -x "$VENV_DIR/bin/python" ]] || fail "venv nao encontrada em $VENV_DIR"
   log "sincronizando dependencias Python"
