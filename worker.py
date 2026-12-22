@@ -10,6 +10,7 @@ import tempfile
 import hashlib
 import gc
 import json
+import unicodedata
 
 from collections import defaultdict, OrderedDict
 from types import SimpleNamespace
@@ -1179,6 +1180,8 @@ def process_hidden_urls(entities, replacements):
 
 def check_blacklist(text, entities, automation):
     blacklist = automation.get("blacklist", []) or []
+    if not blacklist:
+        return False
     hidden_urls = []
 
     for entity in (entities or []):
@@ -1186,7 +1189,13 @@ def check_blacklist(text, entities, automation):
             if entity.url:
                 hidden_urls.append(entity.url)
 
-    content = (text or "") + "\n" + "\n".join(hidden_urls)
+    visible_text = text or ""
+    content = visible_text + "\n" + "\n".join(hidden_urls)
+    normalized_content = unicodedata.normalize("NFKC", content).casefold()
+    exact_candidates = {
+        unicodedata.normalize("NFKC", value).casefold().strip()
+        for value in (visible_text, content, *hidden_urls)
+    }
 
     for rule in blacklist:
         if not rule.get("enabled", True):
@@ -1200,9 +1209,9 @@ def check_blacklist(text, entities, automation):
         detected = False
 
         if match_type == "contains":
-            detected = term.lower() in content.lower()
+            detected = unicodedata.normalize("NFKC", term).casefold() in normalized_content
         elif match_type == "exact":
-            detected = content.lower().strip() == term.lower().strip()
+            detected = unicodedata.normalize("NFKC", term).casefold().strip() in exact_candidates
         elif match_type == "regex":
             try:
                 detected = bool(re.search(term, content, flags=re.IGNORECASE))
