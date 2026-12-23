@@ -165,30 +165,31 @@ def register(worker, base, session_key="primary"):
 
         try:
             if _has_downloadable_media(message) and preserve_media:
-                temp_dir = None
-                try:
-                    temp_dir, file_path = await _download_media_checked(
-                        worker,
-                        message,
-                        session_key,
-                        attempts=2,
-                    )
+                async with worker.MEDIA_SEND_SEMAPHORE:
+                    temp_dir = None
+                    try:
+                        temp_dir, file_path = await _download_media_checked(
+                            worker,
+                            message,
+                            session_key,
+                            attempts=2,
+                        )
 
-                    send_automation = dict(automation)
-                    source_metadata = _source_media_metadata(message)
-                    if source_metadata:
-                        send_automation["_source_media_metadata"] = source_metadata
+                        send_automation = dict(automation)
+                        source_metadata = _source_media_metadata(message)
+                        if source_metadata:
+                            send_automation["_source_media_metadata"] = source_metadata
 
-                    sent = await worker.button_publisher.send_file(
-                        destination_chat_id=destination,
-                        file_path=file_path,
-                        caption=(processed_text if preserve_caption else ""),
-                        entities=(entities if preserve_caption else []),
-                        automation=send_automation,
-                    )
-                finally:
-                    if temp_dir:
-                        shutil.rmtree(temp_dir, ignore_errors=True)
+                        sent = await worker.button_publisher.send_file(
+                            destination_chat_id=destination,
+                            file_path=file_path,
+                            caption=(processed_text if preserve_caption else ""),
+                            entities=(entities if preserve_caption else []),
+                            automation=send_automation,
+                        )
+                    finally:
+                        if temp_dir:
+                            shutil.rmtree(temp_dir, ignore_errors=True)
 
             else:
                 if not processed_text:

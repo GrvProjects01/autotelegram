@@ -465,22 +465,23 @@ async def _process_media(worker, store, item, session_key):
         return
 
     try:
-        if transport == "session":
-            if recurring._truthy(item.get("buttons_enabled"), False):
-                print(
-                    f"[Recurring Media:{session_key}] botoes ignorados id={recurring_id}; "
-                    "transport=session"
+        async with worker.MEDIA_SEND_SEMAPHORE:
+            if transport == "session":
+                if recurring._truthy(item.get("buttons_enabled"), False):
+                    print(
+                        f"[Recurring Media:{session_key}] botoes ignorados id={recurring_id}; "
+                        "transport=session"
+                    )
+                sent, size = await _send_session_media(
+                    worker, item, destination, text
                 )
-            sent, size = await _send_session_media(
-                worker, item, destination, text
-            )
-            transport_key = f"session:{session_key}"
-        else:
-            bot_key = str(item.get("telegram_bot_key") or "").strip()
-            sent, size = await _send_bot_media(
-                worker, item, destination, text, bot_key
-            )
-            transport_key = bot_key
+                transport_key = f"session:{session_key}"
+            else:
+                bot_key = str(item.get("telegram_bot_key") or "").strip()
+                sent, size = await _send_bot_media(
+                    worker, item, destination, text, bot_key
+                )
+                transport_key = bot_key
 
         sent_id = getattr(sent, "id", None)
         if sent_id is None:
