@@ -17,6 +17,7 @@ perdida pela camada de midia.
 """
 
 import recurring_publication_guard
+import asyncio
 import ipaddress
 import os
 import subprocess
@@ -248,12 +249,27 @@ async def _download_media(item):
                 raise
 
 
+def _thumbnail_memory_pressure():
+    try:
+        with open("/proc/pressure/memory", encoding="ascii") as memory:
+            for line in memory:
+                if line.startswith("full "):
+                    return float(line.split()[1].split("=")[1]) >= 10
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
 def _generate_video_thumbnail(video_path):
     """Gera uma thumb JPEG local para videos enviados a partir do Storage.
 
     Telegram exige thumbnail pequena; usamos ffmpeg empacotado por imageio-ffmpeg
     para evitar depender do binario do sistema.
     """
+    if _thumbnail_memory_pressure():
+        print("[Recurring Media] thumbnail omitida por alta pressão de memória")
+        return None
+
     try:
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
@@ -268,6 +284,8 @@ def _generate_video_thumbnail(video_path):
     command = [
         ffmpeg,
         "-y",
+        "-threads", "1",
+        "-filter_threads", "1",
         "-ss", "0.2",
         "-i", video_path,
         "-frames:v", "1",
@@ -282,7 +300,7 @@ def _generate_video_thumbnail(video_path):
             command,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            timeout=30,
+            timeout=8,
             check=False,
         )
         if result.returncode != 0 or not os.path.exists(thumb_path):
@@ -304,6 +322,8 @@ def _generate_video_thumbnail(video_path):
             retry = [
                 ffmpeg,
                 "-y",
+                "-threads", "1",
+                "-filter_threads", "1",
                 "-ss", "0.2",
                 "-i", video_path,
                 "-frames:v", "1",
@@ -316,7 +336,7 @@ def _generate_video_thumbnail(video_path):
                 retry,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                timeout=30,
+                timeout=8,
                 check=False,
             )
             if result.returncode != 0 or not os.path.exists(thumb_path):
@@ -375,7 +395,7 @@ async def _send_bot_media(worker, item, destination, text, bot_key):
             worker.button_publisher._remember_destination_bot(destination, bot["key"])
         else:
             if _media_type(item) == "video":
-                thumb_path = _generate_video_thumbnail(path)
+                thumb_path = await asyncio.to_thread(_generate_video_thumbnail, path)
                 if thumb_path:
                     send_config["_generated_video_thumb"] = thumb_path
             sent = await worker.button_publisher.send_file(
