@@ -1106,28 +1106,28 @@ def find_replacement_occurrences(text, replacements):
 
         flags = 0 if rule.get("case_sensitive", False) else re.IGNORECASE
         pattern = re.compile(re.escape(find), flags)
+        replacement_length = utf16_length(replacement)
+        pieces = []
+        cursor = 0
+        offset = 0
 
-        while True:
-            match = pattern.search(working_text)
-            if not match:
-                break
-
-            start = match.start()
-            end = match.end()
-            before = working_text[:start]
-            old_value = working_text[start:end]
-
+        # Process each match once so a rule cannot match its own replacement.
+        for match in pattern.finditer(working_text):
+            unchanged = working_text[cursor:match.start()]
+            pieces.append(unchanged)
+            offset += utf16_length(unchanged)
             occurrences.append({
-                "start": utf16_length(before),
-                "old_length": utf16_length(old_value),
-                "new_length": utf16_length(replacement),
+                "start": offset,
+                "old_length": utf16_length(match.group()),
+                "new_length": replacement_length,
             })
+            pieces.append(replacement)
+            offset += replacement_length
+            cursor = match.end()
 
-            working_text = (
-                working_text[:start]
-                + replacement
-                + working_text[end:]
-            )
+        if pieces:
+            pieces.append(working_text[cursor:])
+            working_text = "".join(pieces)
 
     return working_text, occurrences
 
