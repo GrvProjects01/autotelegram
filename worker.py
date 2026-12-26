@@ -107,7 +107,7 @@ button_publisher = TelegramButtonPublisher(
     API_HASH
 )
 publication_reactions = PublicationReactions(
-    button_publisher, os.getenv("TELEGRAM_PUBLICATION_REACTIONS_JSON")
+    button_publisher, os.getenv("GRV_REACTION_URL"), os.getenv("GRV_REACTION_TOKEN")
 )
 
 
@@ -1488,6 +1488,7 @@ async def publish_single_message(
             preserve_formatting=preserve_formatting,
             automation=automation,
         )
+        published_by_bot = sent is not None
 
         if sent is None:
             destination_entity = await resolve_destination_entity(destination)
@@ -1566,7 +1567,8 @@ async def publish_single_message(
                 destination_chat_id=destination,
                 destination_message_id=sent.id
             )
-            publication_reactions.enqueue(destination, sent.id)
+            if published_by_bot:
+                publication_reactions.enqueue(destination, sent.id, automation)
 
             await send_log(
                 automation_id=automation_id,
@@ -1720,7 +1722,8 @@ async def album_handler(event):
                     destination_chat_id=destination,
                     destination_message_id=sent.id
                 )
-                publication_reactions.enqueue(destination, sent.id)
+                if publish_via_bot:
+                    publication_reactions.enqueue(destination, sent.id, automation)
                 continue
 
             captions = ["" for _ in media_messages]
@@ -1828,8 +1831,8 @@ async def album_handler(event):
                     except Exception as error:
                         print(f"[Album] Falha ao anexar botões ao álbum: {type(error).__name__}")
 
-                if confirmed_media:
-                    publication_reactions.enqueue(destination, sent_messages[0].id)
+                if publish_via_bot and confirmed_media:
+                    publication_reactions.enqueue(destination, sent_messages[0].id, automation)
 
                 await send_log(
                     automation_id=automation_id,
