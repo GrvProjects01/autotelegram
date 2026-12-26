@@ -334,6 +334,10 @@ async def delete_and_confirm(client, destination, message_id):
 
 
 async def report_after_send(worker, store, item, state, session_key, destination, delete_previous):
+    reactions = getattr(worker, "publication_reactions", None)
+    if reactions is not None:
+        reactions.enqueue(destination, state.get("last_message_id"))
+
     if delete_previous:
         recurring_id = str(item["id"])
         await drain_deletions(worker, store, recurring_id, session_key)

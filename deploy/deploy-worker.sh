@@ -136,6 +136,7 @@ if [[ -x "$VENV_DIR/bin/pytest" ]]; then
   [[ -f "$PROJECT_DIR/tests/test_media_transport_hardening.py" ]] && TEST_FILES+=("$PROJECT_DIR/tests/test_media_transport_hardening.py")
   [[ -f "$PROJECT_DIR/tests/test_pool_watchdog.py" ]] && TEST_FILES+=("$PROJECT_DIR/tests/test_pool_watchdog.py")
   [[ -f "$PROJECT_DIR/tests/test_api_address.py" ]] && TEST_FILES+=("$PROJECT_DIR/tests/test_api_address.py")
+  [[ -f "$PROJECT_DIR/tests/test_publication_reactions.py" ]] && TEST_FILES+=("$PROJECT_DIR/tests/test_publication_reactions.py")
   if [[ ${#TEST_FILES[@]} -gt 0 ]]; then
     log "testando scheduler recorrente/importacao/preview/resiliencia HTTP"
     run_as_deploy_user "$VENV_DIR/bin/pytest" -q "${TEST_FILES[@]}"

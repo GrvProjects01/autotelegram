@@ -97,3 +97,23 @@ TELEGRAM_BOT_SESSION_NAME=telegram_button_bot
 ```
 
 Mas para múltiplos bots use `TELEGRAM_BOTS_JSON`.
+
+## Reações automáticas nas publicações do ROCFORT
+
+1. Escolha o ID do grupo, a chave de um bot cadastrado em `TELEGRAM_BOTS_JSON` que já tenha acesso ao grupo e um emoji habilitado nas reações do grupo.
+2. Na AWS, edite `sessions/conta2.env` para a Conta X ou `sessions/primary.env` para a Exclusiva Prévias. Adicione uma única linha com o mapa de destinos. Exemplo com um grupo de teste:
+
+   ```env
+   TELEGRAM_PUBLICATION_REACTIONS_JSON='{"-1001234567890":{"bot":"north","emoji":"🔥"}}'
+   ```
+
+3. Reinicie o serviço da conta editada. Exemplo para a Conta X:
+
+   ```bash
+   sudo systemctl restart telegram-worker@conta2
+   sudo journalctl -u telegram-worker@conta2 --since '10 minutes ago' --grep '\[Reactions\]'
+   ```
+
+4. Aguarde uma nova automação ou recorrente e confira o `msg` registrado no log. O bot configurado reage à mensagem original. Em álbuns, a reação vai no primeiro item. Depois de testar, adicione outros IDs ao mapa e reinicie o serviço.
+
+Cada entrada usa um bot e um emoji. A configuração vale para publicações novas do worker, inclusive por sessão, e a reação ocorre depois da confirmação do envio. Omitir um destino desativa as reações naquele grupo.

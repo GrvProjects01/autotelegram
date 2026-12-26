@@ -28,6 +28,7 @@ from telethon.tl.types import (
 from dotenv import load_dotenv
 from api_address import resolve_api_url
 from album_buttons_addon import publish_album_buttons, publish_bot_album
+from publication_reactions import PublicationReactions
 from publication_translation import LANGUAGES, translate_publication
 from telegram_buttons import TelegramButtonPublisher
 
@@ -104,6 +105,9 @@ client = TelegramClient(
 button_publisher = TelegramButtonPublisher(
     API_ID,
     API_HASH
+)
+publication_reactions = PublicationReactions(
+    button_publisher, os.getenv("TELEGRAM_PUBLICATION_REACTIONS_JSON")
 )
 
 
@@ -1562,6 +1566,7 @@ async def publish_single_message(
                 destination_chat_id=destination,
                 destination_message_id=sent.id
             )
+            publication_reactions.enqueue(destination, sent.id)
 
             await send_log(
                 automation_id=automation_id,
@@ -1715,6 +1720,7 @@ async def album_handler(event):
                     destination_chat_id=destination,
                     destination_message_id=sent.id
                 )
+                publication_reactions.enqueue(destination, sent.id)
                 continue
 
             captions = ["" for _ in media_messages]
@@ -1821,6 +1827,9 @@ async def album_handler(event):
                         )
                     except Exception as error:
                         print(f"[Album] Falha ao anexar botões ao álbum: {type(error).__name__}")
+
+                if confirmed_media:
+                    publication_reactions.enqueue(destination, sent_messages[0].id)
 
                 await send_log(
                     automation_id=automation_id,
